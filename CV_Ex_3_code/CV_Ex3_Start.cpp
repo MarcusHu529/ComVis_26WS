@@ -11,6 +11,7 @@
 #include <queue>
 #include <vector>
 #include <cmath>
+#include <chrono>
 #include <algorithm>
 
 #define KEYCODE_ESC 27
@@ -190,19 +191,21 @@ template<typename Color_Datatype> void calculate_bilateral_filtering(   cv::Mat*
     std::vector<cv::Point2i> neighbors;
     for(int row = 0 ; row < input_img->rows; row++){
         for(int col = 0 ; col < input_img->cols; col++){
-            float weighted_intensity_sum = 0.0f;
-            float total_weight = 0.0f;
+            float weighted_intensity_sum = 0.0f; // Initialize the weighted intensity sum for the current pixel
+            float total_weight = 0.0f; // Initialize the total weight for the current pixel
             neighbors.clear();
-            cv::Point2i current_pixel(col,row);
-            N(current_pixel, input_img, neighbors, ds, neighborhood_distance_global);
+            cv::Point2i current_pixel(col,row); // Create a Point2i for the current pixel
+            N(current_pixel, input_img, neighbors, ds, neighborhood_distance_global); // Get the neighbors of the current pixel within distance threshold
             for (size_t i = 0; i < neighbors.size(); i++) {
-                cv::Point2i neighbor_pixel = neighbors[i];
-                float spatial_weight = ws(ds(current_pixel, neighbor_pixel));
-                float color_weight = wc(dc(input_img->at<Color_Datatype>(row, col), input_img->at<Color_Datatype>(neighbor_pixel.y, neighbor_pixel.x)));
-                float weight = spatial_weight * color_weight;
-                weighted_intensity_sum +=weight * input_img->at<Color_Datatype>(neighbor_pixel.y, neighbor_pixel.x);
+                cv::Point2i neighbor_pixel = neighbors[i]; // Get the neighbor pixel
+                float spatial_weight = ws(ds(current_pixel, neighbor_pixel)); // Calculate the spatial weight based on the distance metric
+                float color_weight = wc(dc(input_img->at<Color_Datatype>(row, col), input_img->at<Color_Datatype>(neighbor_pixel.y, neighbor_pixel.x))); // Calculate the color weight based on the color difference metric
+                float weight = spatial_weight * color_weight; // Combine the spatial and color weights to get the final weight for the neighbor pixel
+                // Accumulate the weighted intensity sum and total weight for the current pixel
+                weighted_intensity_sum +=weight * input_img->at<Color_Datatype>(neighbor_pixel.y, neighbor_pixel.x); 
                 total_weight += weight;
             }
+            // Assign the new pixel value to the output image, ensuring we don't divide by zero
             if (total_weight > 0.0f) {
                 output_img->at<Color_Datatype>(row, col) = static_cast<Color_Datatype>(weighted_intensity_sum / total_weight);
             }
@@ -218,13 +221,214 @@ template<typename Color_Datatype> void calculate_bilateral_filtering(   cv::Mat*
 void calculate_harris_corner_detection( cv::Mat& img, 
                                         float (*ds)(const cv::Point2i& v1, const cv::Point2i& v2), 
                                         void (*N)(cv::Point2i v, cv::Mat* image, std::vector<cv::Point2i>& neighbors, float (*ds)(const cv::Point2i& v1, const cv::Point2i& v2), float distance_threshold)){
+    // 1. Calculate the image derivatives using the Sobel operator. The derivatives are stored in Ix and Iy.
+    cv::Mat Ix, Iy; 
+    cv::Sobel(img, Ix, CV_16S, 1, 0, 3, 1, 0, cv::BORDER_DEFAULT);
+    cv::Sobel(img, Iy, CV_16S, 0, 1, 3, 1, 0, cv::BORDER_DEFAULT);
 
+    std::vector<cv::Point2i> neighbors;                              
+    cv::Mat ev_img = cv::Mat::zeros(img.rows, img.cols, CV_32F);
+    cv::Mat harris_corner_response_img = cv::Mat::zeros(img.rows, img.cols, CV_32F);
+    // 2. Iterate over each pixel in the image to compute the Harris corner response
+    for (int row = 0; row < img.rows; row++) {
+        for (int col = 0; col < img.cols; col++) {
+            // 3. Initialize the structure tensor for the current pixel
+            cv::Mat s = cv::Mat::zeros(2, 2, CV_32F); 
+            
+            // 4. Find the neighborhood of the current pixel using the get_neighborhood function
+            cv::Point2i current_pixel(col,row);
+            neighbors.clear();
+            N(current_pixel, &img, neighbors, ds, neighborhood_distance_global);
 
-    //task 8
+            // 5. Accumulate the contributions of each neighbor to the structure tensor 
+            if (!neighbors.empty()) {
+                float Kw = 1.0f / neighbors.size(); 
+                
+                // 6. Iterate over neighborhood pixels to compute the structure tensor
+                for (size_t i = 0; i < neighbors.size(); i++) {
+                    cv::Point2i neighbor_pixel = neighbors[i]; 
+                    
+                    // 7. Get the image derivatives at the neighbor pixel
+                    short dx = Ix.at<short>(neighbor_pixel.y, neighbor_pixel.x);
+                    short dy = Iy.at<short>(neighbor_pixel.y, neighbor_pixel.x);
+
+                    // 8. Update the structure tensor with the contributions from the neighbor pixel
+                    s.at<float>(0, 0) += Kw * dx *dx;
+                    s.at<float>(0, 1) += Kw * dx *dy;
+                    s.at<float>(1, 0) += Kw * dy *dx;
+                    s.at<float>(1, 1) += Kw * dy *dy;
+                }
+            }
+            // 9. Calculate the Harris corner response for the current pixel using the determinant and trace of the structure tensor
+            // Calculate the eigenvalues of the structure tensor to determine the corner response
+            float Sxx = s.at<float>(0, 0);
+            float Sxy = s.at<float>(0, 1);
+            float Syx = s.at<float>(1, 0);
+            float Syy = s.at<float>(1, 1);
+            ev_img.at<float>(row, col) = (Sxx + Syy - std::sqrt(std::pow(Sxx - Syy, 2) + 4 * Sxy * Syx)) / 2.0f;
+
+            // Calculate the Harris corner response using the determinant and trace of the structure tensor
+            float k = 0.06f; // Kappa variable for Harris corner detection
+            float determinant = Sxx * Syy - Sxy * Syx;
+            float trace = Sxx + Syy;
+            harris_corner_response_img.at<float>(row, col) = determinant - k * std::pow(trace, 2);
+        }
+    }
+    // 10. Normalize the Harris corner response image to the range [0, 1] for visualization
+    cv::Mat ev_img_normalized, harris_corner_response_img_normalized;
+
+    cv::normalize(ev_img, ev_img_normalized, 0, 255, cv::NORM_MINMAX, CV_8U);
+    cv::imshow("Evs", ev_img_normalized);
+    cv::normalize(harris_corner_response_img, harris_corner_response_img_normalized, 0, 255, cv::NORM_MINMAX, CV_8U);
+    cv::imshow("Harris Corner Response", harris_corner_response_img_normalized);
+    
+    // 11. Non-maximum suppression and thresholding to identify corners
+    cv::Mat ev_img_nms = ev_img_normalized.clone();
+    for (int row = 0; row < img.rows; row++) {
+        for (int col = 0; col < img.cols; col++) {
+            cv::Point2i current_pixel(col, row);
+            neighbors.clear();
+
+            // Get the neighborhood of the current pixel for non-maximum suppression
+            N(current_pixel, &ev_img_normalized, neighbors, ds, neighborhood_distance_global);
+            uint8_t current_value = ev_img_normalized.at<uint8_t>(row, col);
+
+            // Check if the current pixel is a local maximum in its neighborhood
+            bool is_local_maximum = true;
+            for (size_t i = 0; i < neighbors.size(); i++) {
+                cv::Point2i neighbor = neighbors[i];
+
+                // Ignore the current pixel
+                if (neighbor == current_pixel) {
+                    continue;
+                }
+
+                uint8_t neighbor_value = ev_img_normalized.at<uint8_t>(neighbor.y, neighbor.x);
+
+                if (neighbor_value > current_value) {
+                    is_local_maximum = false;
+                    break;
+                }
+            }
+            if (!is_local_maximum) {
+                ev_img_nms.at<uint8_t>(row, col) = 0;
+            }
+        }
+    }
+    cv::imshow("EVs after NMS", ev_img_nms);
 
 }
 
+cv::Point get_max_response_from_matched_corner_filter(cv::Mat& img, int filter_size, cv::Range range_x, cv::Range range_y) {
+    // 1. Create the matched filter
+    cv::Mat corner_filter = cv::Mat::zeros(
+        filter_size, filter_size, CV_16S);
 
+    // 2. Initialize the entire filter with -1
+    corner_filter = -1;
+
+    // 3. Set the selected region to +1
+    cv::Mat filter_ROI = corner_filter(range_x, range_y);
+    filter_ROI = 1;
+
+    // 4. Apply the filter to the image
+    cv::Mat corner_res, res_normalized;
+
+    cv::filter2D(img, corner_res, CV_32F, corner_filter);
+
+    // 5. Normalize the response for visualization
+    cv::normalize(corner_res, res_normalized, 0, 255, cv::NORM_MINMAX, CV_8U);
+
+    // 6. Find the location with the maximum response
+    cv::Point max_loc;
+
+    cv::minMaxLoc(corner_res, 0, 0, 0, &max_loc);
+
+    // 7. Display the response
+    cv::imshow("Corner response", res_normalized);
+
+    return max_loc;
+}
+
+void matched_filter_corner_detection(cv::Mat& img, cv::Mat& color_img) {
+    int filter_size = 50;
+    int filter_middle = 35;
+
+    int offset_from_center = (filter_size >> 1) - filter_middle;
+
+    // 1. Detect lower-right corner
+    cv::Point lower_right_corner =
+        get_max_response_from_matched_corner_filter(
+            img, filter_size,
+            cv::Range(0, filter_middle),
+            cv::Range(0, filter_middle));
+
+    lower_right_corner += cv::Point(
+        -offset_from_center, -offset_from_center);
+
+    cv::circle(color_img, lower_right_corner, 5,
+               cv::Scalar(255, 0, 0), -1);
+
+    wait_for_and_process_key_input();
+
+    // 2. Detect lower-left corner
+    cv::Point lower_left_corner =
+        get_max_response_from_matched_corner_filter(
+            img, filter_size,
+            cv::Range(0, filter_middle),
+            cv::Range(filter_size - filter_middle, filter_size));
+
+    lower_left_corner += cv::Point(
+        offset_from_center, -offset_from_center);
+
+    cv::circle(color_img, lower_left_corner, 5,
+               cv::Scalar(255, 0, 0), -1);
+
+    wait_for_and_process_key_input();
+
+    // 3. Detect upper-left corner
+    cv::Point upper_left_corner =
+        get_max_response_from_matched_corner_filter(
+            img, filter_size,
+            cv::Range(filter_size - filter_middle, filter_size),
+            cv::Range(filter_size - filter_middle, filter_size));
+
+    upper_left_corner += cv::Point(
+        offset_from_center, offset_from_center);
+
+    cv::circle(color_img, upper_left_corner, 5,
+               cv::Scalar(255, 0, 0), -1);
+
+    wait_for_and_process_key_input();
+
+    // 4. Detect upper-right corner
+    cv::Point upper_right_corner =
+        get_max_response_from_matched_corner_filter(
+            img, filter_size,
+            cv::Range(filter_size - filter_middle, filter_size),
+            cv::Range(0, filter_middle));
+
+    upper_right_corner += cv::Point(
+        -offset_from_center, offset_from_center);
+
+    cv::circle(color_img, upper_right_corner, 5,
+               cv::Scalar(255, 0, 0), -1);
+
+    // 5. Connect the four detected corners
+    cv::line(color_img, lower_left_corner, lower_right_corner,
+             cv::Scalar(255, 255, 0));
+
+    cv::line(color_img, lower_right_corner, upper_right_corner,
+             cv::Scalar(255, 255, 0));
+
+    cv::line(color_img, upper_right_corner, upper_left_corner,
+             cv::Scalar(255, 255, 0));
+
+    cv::line(color_img, upper_left_corner, lower_left_corner,
+             cv::Scalar(255, 255, 0));
+
+    cv::imshow("color", color_img);
+}
 
 int main( int argc, char** argv )
 {
@@ -245,6 +449,15 @@ int main( int argc, char** argv )
 
     cv::imshow( "Bilateral Fruits", output_img);
 
+    cv::Mat image2 = cv::imread("images/A4.png", cv::IMREAD_GRAYSCALE);
+    cv::Mat color_image = cv::imread("images/A4.png", cv::IMREAD_COLOR);
+    calculate_harris_corner_detection(image2,distance_difference_metric,get_neighborhood);
+    matched_filter_corner_detection(image2, color_image);
+
+    if (image.empty() || image2.empty() || color_image.empty()) {
+        std::cerr << "Could not load image files." << std::endl;
+        return -1;
+    }
 
     char sigma_c_trackbar_name[50] = "sigma_c";
     Trackbar_Input_Struct trackbar_sigma_c_input{&image,&output_img,&sigma_c_global};

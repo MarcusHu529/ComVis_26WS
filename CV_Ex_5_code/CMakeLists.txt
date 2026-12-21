@@ -28,7 +28,7 @@ find_package(Qt5 COMPONENTS Concurrent)
 
 
 
-list(APPEND CMAKE_PREFIX_PATH "%your_path_to_libtorch%/libtorch")
+list(APPEND CMAKE_PREFIX_PATH "E:/libtorch")
 find_package(Torch REQUIRED)
 
 find_package( OpenCV REQUIRED )
@@ -52,11 +52,13 @@ target_link_libraries(${PROJECT_NAME} PRIVATE  ${OpenCV_LIBS} )
 # The following code block is suggested to be used on Windows.
 # According to https://github.com/pytorch/pytorch/issues/25457,
 # the DLLs need to be copied to avoid memory errors.
-#if (MSVC)
-#  file(GLOB TORCH_DLLS "${TORCH_INSTALL_PREFIX}/lib/*.dll")
-#  add_custom_command(TARGET example-app
-#                     POST_BUILD
-#                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-#                     ${TORCH_DLLS}
-#                     $<TARGET_FILE_DIR:example-app>)
-#endif (MSVC)
+if (MSVC)
+  file(GLOB TORCH_DLLS "${TORCH_INSTALL_PREFIX}/lib/*.dll")
+  if(TORCH_DLLS)
+    add_custom_command(TARGET ${PROJECT_NAME}
+                       POST_BUILD
+                       COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                       ${TORCH_DLLS}
+                       $<TARGET_FILE_DIR:${PROJECT_NAME}>)
+  endif()
+endif (MSVC)

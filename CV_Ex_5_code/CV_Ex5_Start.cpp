@@ -227,7 +227,9 @@ struct LinearModuleImpl : torch::nn::Module{
 
     torch::Tensor forward(const torch::Tensor& X){
         //task 3
-        return torch::full({1},0);
+        torch::Tensor scores = linear->forward(X);
+        torch::Tensor probabilities = sigmoid->forward(scores);
+        return probabilities.squeeze(1);
     }
 
     torch::nn::Sigmoid sigmoid;
@@ -235,20 +237,115 @@ struct LinearModuleImpl : torch::nn::Module{
 };
 TORCH_MODULE(LinearModule);
 
+struct FeedForwardModuleImpl : torch::nn::Module {
+    FeedForwardModuleImpl(int feature_vector_size, int hidden_size)
+        : linear1(torch::nn::Linear(feature_vector_size, hidden_size)),
+          relu(torch::nn::ReLU()),
+          linear2(torch::nn::Linear(hidden_size, 1)),
+          sigmoid(torch::nn::Sigmoid()) {
+        register_module("linear1", linear1);
+        register_module("relu", relu);
+        register_module("linear2", linear2);
+        register_module("sigmoid", sigmoid);
+    }
 
+    torch::Tensor forward(const torch::Tensor& X) {
+        torch::Tensor hidden = linear1->forward(X);
+        hidden = relu->forward(hidden);
+        torch::Tensor output = linear2->forward(hidden);
+        output = sigmoid->forward(output);
+        return output.squeeze(1);
+    }
+
+    torch::nn::Linear linear1;
+    torch::nn::ReLU relu;
+    torch::nn::Linear linear2;
+    torch::nn::Sigmoid sigmoid;
+};
+TORCH_MODULE(FeedForwardModule);
+
+struct Conv2DMaxPoolModuleImpl : torch::nn::Module {
+    Conv2DMaxPoolModuleImpl(int num_input_channels, int num_output_channels, int kernel_size)
+        : conv_layer(torch::nn::Conv2d(torch::nn::Conv2dOptions(num_input_channels, num_output_channels, kernel_size).padding(kernel_size / 2))),
+          max_pool(torch::nn::MaxPool2d(torch::nn::MaxPool2dOptions(2).padding(1))) {
+        register_module("conv_layer", conv_layer);
+        register_module("max_pool", max_pool);
+    }
+
+    torch::Tensor forward(const torch::Tensor& X) {
+        torch::Tensor conv_output = conv_layer->forward(X);
+        torch::Tensor activated_output = torch::tanh(conv_output);
+        torch::Tensor pooled_output = max_pool->forward(activated_output);
+        return pooled_output;
+    }
+
+    torch::nn::Conv2d conv_layer;
+    torch::nn::MaxPool2d max_pool;
+};
+TORCH_MODULE(Conv2DMaxPoolModule);
+
+struct CNNSegModuleImpl : torch::nn::Module {
+    CNNSegModuleImpl(int window_size, int kernel_size)
+        : conv_2d_layer_1(Conv2DMaxPoolModule(3, 32, kernel_size)),
+          conv_2d_layer_2(Conv2DMaxPoolModule(32, 64, kernel_size)),
+          fully_connected_1(torch::nn::Linear(
+              64 * size_after_pooling(window_size) * size_after_pooling(window_size), 1)) {
+        register_module("conv_2d_layer_1", conv_2d_layer_1);
+        register_module("conv_2d_layer_2", conv_2d_layer_2);
+        register_module("fully_connected_1", fully_connected_1);
+    }
+
+    static int size_after_pooling(int window_size) {
+        int size = window_size;
+        for (int layer = 0; layer < 2; layer++) {
+            size = size / 2 + 1;
+        }
+        return size;
+    }
+
+    torch::Tensor forward(const torch::Tensor& X) {
+        torch::Tensor output = conv_2d_layer_1->forward(X);
+        output = conv_2d_layer_2->forward(output);
+        output = output.flatten(1);
+        output = fully_connected_1->forward(output);
+        output = torch::sigmoid(output);
+        return output.squeeze(1);
+    }
+
+    Conv2DMaxPoolModule conv_2d_layer_1;
+    Conv2DMaxPoolModule conv_2d_layer_2;
+    torch::nn::Linear fully_connected_1;
+};
+TORCH_MODULE(CNNSegModule);
+
+torch::Tensor create_patch_tensors(const cv::Mat& input_image, int window_size) {
+    int r = window_size / 2;
+    cv::Mat padded;
+    cv::copyMakeBorder(input_image, padded, r, r, r, r, cv::BORDER_REFLECT);
+
+    torch::Tensor img_t = torch::from_blob(
+        padded.data, {padded.rows, padded.cols, 3}, torch::kF32
+    ).permute({2, 0, 1}).clone();
+
+    return img_t.unfold(1, window_size, 1)
+                .unfold(2, window_size, 1)
+                .permute({1, 2, 0, 3, 4})
+                .reshape({input_image.rows * input_image.cols, 3, window_size, window_size})
+                .contiguous();
+}
 
 int main( int argc, char** argv )
 {
 	help();
     
-	char* filename = (char*)"../images/flower.png";
+	char* filename = (char*)"images/flower.png";
     cv::Mat image = imread(filename, cv::IMREAD_COLOR);
     image.convertTo(image,CV_32FC3,1.0f/255.0f);
 
 	cv::namedWindow( "Image",cv::WINDOW_KEEPRATIO);
 	cv::imshow( "Image", image );
 
-    filename = (char*)"../images/flower_label.png";
+    filename = (char*)"images/flower_label.png";
     cv::Mat labels = imread(filename, cv::IMREAD_GRAYSCALE);
     labels.convertTo(labels,CV_32FC1,1.0f/255.0f);
 
@@ -265,53 +362,97 @@ int main( int argc, char** argv )
     int num_epochs = 500; 
 
     torch::Tensor X_torch = calculate_feature_vectors_as_torch_tensors(image);
-    LinearModule model(ATTRIBUTE_VECTOR_SIZE);
+    FeedForwardModule model(ATTRIBUTE_VECTOR_SIZE, 16);
     torch::Tensor Y_torch = create_torch_labels_from_label_image(labels);
 
     // we ensure that both models start with the same initial values for the parameters in order to be able to more easily compare them. 
-    for(auto params : model->parameters()){
-        for(int i = 0; i < ATTRIBUTE_VECTOR_SIZE;i++){
-            weights.at<float>(0,i) = params[0][i].item().toFloat();
-        }
-    }
+    // for(auto params : model->parameters()){
+    //     for(int i = 0; i < ATTRIBUTE_VECTOR_SIZE;i++){
+    //         weights.at<float>(0,i) = params[0][i].item().toFloat();
+    //     }
+    // }
 
-    //task 6
+    // //task 7
+    // torch::optim::SGD optimizer(model->parameters(), learning_rate);
 
-    for(int i = 0; i < num_epochs; i++){
+    // for(int i = 0; i < num_epochs; i++){
 
-        calculate_linear_function_output(X,weights,Y_pred);
+    //     calculate_linear_function_output(X,weights,Y_pred);
         
-        float current_loss = calculate_objective_function(X,weights,Y_pred,labels);
+    //     float current_loss = calculate_objective_function(X,weights,Y_pred,labels);
 
-        cv::Mat grad = compute_grad(X,weights,Y_pred,labels);
+    //     cv::Mat grad = compute_grad(X,weights,Y_pred,labels);
 
-        weights -= grad * learning_rate;
+    //     weights -= grad * learning_rate;
 
-        float gradient_magnitude = cv::norm(grad);
+    //     float gradient_magnitude = cv::norm(grad);
 
-        if((i % 100) == 0){
-            std::cout << std::endl;
-            std::cout << "Epoch: " << i << std::endl;
-            std::cout << "current loss: " << current_loss  << std::endl;
-            if(NEIGHBORHOOD_RADIUS == 0){
-                std::cout << grad << std::endl;
-                std::cout << weights << std::endl;
-            } 
+    //     if((i % 100) == 0){
+    //         std::cout << std::endl;
+    //         std::cout << "Epoch: " << i << std::endl;
+    //         std::cout << "current loss: " << current_loss  << std::endl;
+    //         if(NEIGHBORHOOD_RADIUS == 0){
+    //             std::cout << grad << std::endl;
+    //             std::cout << weights << std::endl;
+    //         } 
+    //     }
+
+    //     if(gradient_magnitude < EPSILON){
+    //         break;
+    //     }
+
+    //     //task 3
+    //     torch::Tensor Y_pred_torch = model->forward(X_torch);
+    //     //task 5
+    //     torch::Tensor loss = torch::binary_cross_entropy(Y_pred_torch, Y_torch);
+    //     //task 6
+    //     loss.backward();
+    //     //task 8
+    //     optimizer.step();
+    //     //task 9
+    //     if ((i % 100) == 0){
+    //         std::cout << "Torch loss: " << loss.item<float>() << std::endl;
+    //         if (NEIGHBORHOOD_RADIUS == 0){
+    //             std::cout << "Torch gradient: " << model->parameters()[0].grad() << std::endl;
+    //             std::cout << "Torch weights: " << model->parameters()[0] << std::endl;
+    //         }
+    //     }
+    //     optimizer.zero_grad();
+    // }
+
+    int window_size = 11;
+    int kernel_size = 3;
+    int batch_size = 128;
+    int cnn_epochs = 400;
+
+    torch::Tensor X_patches = create_patch_tensors(image, window_size);
+    CNNSegModule cnn(window_size, kernel_size);
+    torch::optim::SGD cnn_optimizer(cnn->parameters(), torch::optim::SGDOptions(0.1));
+
+    int N = image.rows * image.cols;
+    for (int epoch = 0; epoch < cnn_epochs; epoch++) {
+        torch::Tensor perm = torch::randperm(N, torch::kLong);
+        float total_loss = 0.0f;
+        int num_batches = 0;
+
+        for (int start = 0; start < N; start += batch_size) {
+            int end = std::min(start + batch_size, N);
+            torch::Tensor idx = perm.slice(0, start, end);
+            torch::Tensor X_batch = X_patches.index_select(0, idx);
+            torch::Tensor Y_batch = Y_torch.index_select(0, idx);
+
+            torch::Tensor Y_pred_batch = cnn->forward(X_batch);
+            torch::Tensor loss = torch::binary_cross_entropy(Y_pred_batch, Y_batch);
+            loss.backward();
+            cnn_optimizer.step();
+            cnn_optimizer.zero_grad();
+
+            total_loss += loss.item<float>();
+            num_batches++;
         }
-
-        if(gradient_magnitude < EPSILON){
-            break;
-        }
-
-        //task 3
-
-        //task 5
-
-        //task 6
-
-        //task 7
-
+        std::cout << "CNN Epoch " << epoch << " avg loss: " << (total_loss / num_batches) << std::endl;
     }
+
 
     if(wait_for_and_process_key_input() == STATUS_QUIT_APPLICATION) return 0;
 

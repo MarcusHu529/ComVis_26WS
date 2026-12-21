@@ -27,6 +27,28 @@ function(cv_add_exercise source)
     )
     target_link_libraries("${target}" PRIVATE ${OpenCV_LIBS})
 
+    file(READ "${source}" _cv_source_content)
+    if(_cv_source_content MATCHES "#[ \t]*include[ \t]*<torch/")
+        if(NOT Torch_FOUND)
+            if(NOT DEFINED Torch_DIR AND IS_DIRECTORY "E:/libtorch")
+                list(APPEND CMAKE_PREFIX_PATH "E:/libtorch")
+            endif()
+            find_package(Torch REQUIRED)
+        endif()
+        target_link_libraries("${target}" PRIVATE ${TORCH_LIBRARIES})
+        if(MSVC)
+            file(GLOB TORCH_DLLS "${TORCH_INSTALL_PREFIX}/lib/*.dll")
+            if(TORCH_DLLS)
+                add_custom_command(TARGET "${target}"
+                    POST_BUILD
+                    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    ${TORCH_DLLS}
+                    "$<TARGET_FILE_DIR:${target}>"
+                )
+            endif()
+        endif()
+    endif()
+
     # Run from the exercise's build folder. ../images reaches the originals;
     # ./images reaches this copy, so both starter-code conventions work.
     # Share one always-run asset target between programs in the same folder.

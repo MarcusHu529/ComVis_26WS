@@ -6,7 +6,7 @@
 #include "opencv2/imgcodecs.hpp"
 #include "opencv2/videoio/videoio.hpp"
 #include "opencv2/highgui/highgui.hpp"
-#include "opencv2/imgproc/detail/gcgraph.hpp"
+#include "opencv2/geometry/detail/gcgraph.hpp"
 #include <iostream>
 #include <fstream>
 #include <functional>
@@ -117,13 +117,44 @@ void smooth_pixel_classification_using_local_search(cv::Mat& unary_costs,cv::Mat
         }
     }
    // task 1
-
-    while(!changed_pixels.empty()){
-
+   const int dr[4] = {-1, 1, 0, 0};
+   const int dc[4] = {0, 0, -1, 1};
+   while (!changed_pixels.empty()) {
         cv::Point2i current_pixel = changed_pixels.front();
         changed_pixels.pop();
-    
-    }
+
+        int row = current_pixel.y;
+        int col = current_pixel.x;
+
+        int old_label = smooth_labels.at<uint8_t>(row, col);
+        int new_label = 1 - old_label;
+
+        // 1. change in Unary cost
+        float delta_cost = (new_label - old_label) * unary_costs.at<float>(row, col);
+        
+        // 2. Change in pairwise cost with neighbors
+        for (int k = 0; k < 4; ++k) {
+            int nr = row + dr[k];
+            int nc = col + dc[k];
+            if (nr >= 0 && nr < image.rows && nc >= 0 && nc < image.cols) {
+                int neighbor_label = smooth_labels.at<uint8_t>(nr, nc);
+                delta_cost += quadratic_cost * (std::abs(new_label - neighbor_label) - std::abs(old_label - neighbor_label)); 
+            }
+        }
+
+        // 3. Strict descent check
+        if (delta_cost < 0.0f) {
+            smooth_labels.at<uint8_t>(row, col) = new_label;
+
+            for (int k = 0; k < 4; ++k) {
+                int nr = row + dr[k];
+                int nc = col + dc[k];
+                if (nr >= 0 && nr < image.rows && nc >= 0 && nc < image.cols) {
+                    changed_pixels.push(cv::Point2i(nc, nr));
+                }
+            }
+        }
+   }
 }
 
 // you can use this function to write a torch tensor to a csv file. 
@@ -204,11 +235,11 @@ int main( int argc, char** argv )
 
     float quadratic_cost = 3.0;
 
-    cv::Mat test_image = cv::imread((char*)"../images/flower_test_noise.png",cv::IMREAD_COLOR);
+    cv::Mat test_image = cv::imread((char*)"images/flower_test_noise.png",cv::IMREAD_COLOR);
     test_image.convertTo(test_image,CV_32FC3,1.0f/255.0f);
 
     cv::Mat cost_matrix;
-    load_mat_from_csv("../images/costs.csv",cost_matrix);
+    load_mat_from_csv("images/costs.csv",cost_matrix);
 
     cv::namedWindow("Costs",cv::WINDOW_KEEPRATIO);
     cv::imshow("Costs",cost_matrix);
@@ -219,6 +250,7 @@ int main( int argc, char** argv )
 
     smooth_pixel_classification_using_min_st_cut(cost_matrix,test_image,quadratic_cost);
 
+    wait_for_and_process_key_input();
 
     return 0;
 

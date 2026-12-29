@@ -50,8 +50,8 @@ void smooth_pixel_classification_using_min_st_cut(cv::Mat& unary_costs,cv::Mat& 
     // task 3
 
     //calculate the number of vertices and edges in the graph.
-    int vertex_count = 0;
-    int edge_count = 0;
+    int vertex_count = image.rows * image.cols;
+    int edge_count = 4 * vertex_count;
 
     cv::detail::GCGraph<float> graph(vertex_count,edge_count);
 
@@ -67,12 +67,29 @@ void smooth_pixel_classification_using_min_st_cut(cv::Mat& unary_costs,cv::Mat& 
 
             // set the capacities of the edges going to the source and sink with: graph.addTermWeights(cur_vertex_id,source_weight,sink_weight);
             // set the capacities of edges between vertices using graph.addEdges(cur_vertex_id,neighbor_vertex_id,quadratic_cost,quadratic_cost);
+            if (unary_cost > 0.0f) {
+                source_weight = unary_cost;
+                sink_weight = 0.0f;
+            } else if (unary_cost < 0.0f) {
+                source_weight = 0.0f;
+                sink_weight = -unary_cost;
+            }
+            graph.addTermWeights(cur_vertex_id, source_weight, sink_weight);
+
+            if (row > 0) {
+                int top_id = (col + (row - 1) * image.cols);
+                graph.addEdges(cur_vertex_id, top_id, quadratic_cost, quadratic_cost);
+            }
+            if (col > 0) {
+                int left_id = ((col - 1) + row * image.cols);
+                graph.addEdges(cur_vertex_id, left_id, quadratic_cost, quadratic_cost);
+            }
         }   
     }
 
     // task 4
 
-    //graph.maxFlow();
+    graph.maxFlow();
 
     //after calling maxFlow() on the graph no further paths with capacity > 0 exist going from the source node to the sink node 
 
@@ -82,7 +99,9 @@ void smooth_pixel_classification_using_min_st_cut(cv::Mat& unary_costs,cv::Mat& 
         for(int col = 0; col < image.cols;col++){
             
             int vertex_index = col + row * image.cols;
-            
+            if (!graph.inSourceSegment(vertex_index)) {
+                smooth_st_cut_labels.at<uint8_t>(row, col) = 1;
+            }
             // you can check if a vertex is still connected to the source node using: graph.inSourceSegment(vertex_index)
 
         }   
